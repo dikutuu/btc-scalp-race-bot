@@ -48,6 +48,14 @@ class Bot:
         self.peak_close = None  # raw int close, the trailing-stop anchor
         self.sleeve_qty = 0     # raw qty of the position owned by the sleeve
         self.trades = 0         # filled orders (client_id not starting "_")
+        # The harness rejects any client_id already used in the run
+        # (duplicate_client_id), so every order gets a fresh per-role id.
+        self._order_seq = {"corebuy": 0, "coresell": 0, "sleevebuy": 0, "sleevesell": 0}
+
+    def _cid(self, role):
+        """A client_id unique within this run, e.g. 'sleevebuy-3'."""
+        self._order_seq[role] += 1
+        return f"{role}-{self._order_seq[role]}"
 
     def _rsi7(self):
         """RSI over the last 7 close-to-close diffs; 50.0 until 8 closes exist."""
@@ -72,27 +80,27 @@ class Bot:
         for fill in batch.get("fills", []):
             cid = fill.get("client_id") or ""
             if fill.get("status") != "filled":
-                # A rejected core-sell (e.g. max_slippage on a gap down, or
+                # A rejected coresell (e.g. max_slippage on a gap down, or
                 # no_bar at the fill minute) leaves the position open: put
                 # the core back on so the trailing stop re-arms next bar
                 # instead of leaving the position unmanaged.
-                if cid == "core-sell":
+                if cid.startswith("coresell-"):
                     self.core_held = True
                     self.stopped_out = False
                 continue
             if not cid.startswith("_"):
                 self.trades += 1
             qty = int(fill.get("qty") or 0)
-            if cid == "core-buy":
+            if cid.startswith("corebuy-"):
                 self.core_held = True
                 close = state.close(SYMBOL)
                 if close is not None:
                     self.peak_close = close
-            elif cid == "core-sell":
+            elif cid.startswith("coresell-"):
                 self.sleeve_qty = 0
-            elif cid == "sleeve-buy":
+            elif cid.startswith("sleevebuy-"):
                 self.sleeve_qty += qty
-            elif cid == "sleeve-sell":
+            elif cid.startswith("sleevesell-"):
                 self.sleeve_qty = max(0, self.sleeve_qty - qty)
 
     def on_batch(self, state, batch):
@@ -139,7 +147,7 @@ class Bot:
                         "symbol": SYMBOL,
                         "qty": pos_qty,
                         "max_slippage_bps": MAX_SLIPPAGE_BPS,
-                        "client_id": "core-sell",
+                        "client_id": self._cid("coresell"),
                     }
                 ]
         elif not self.stopped_out:
@@ -151,7 +159,7 @@ class Bot:
                         "symbol": SYMBOL,
                         "notional_quote_units": amount,
                         "max_slippage_bps": MAX_SLIPPAGE_BPS,
-                        "client_id": "core-buy",
+                        "client_id": self._cid("corebuy"),
                     }
                 ]
         else:
@@ -173,7 +181,7 @@ class Bot:
                             "symbol": SYMBOL,
                             "notional_quote_units": amount,
                             "max_slippage_bps": MAX_SLIPPAGE_BPS,
-                            "client_id": "core-buy",
+                            "client_id": self._cid("corebuy"),
                         }
                     ]
 
@@ -192,7 +200,7 @@ class Bot:
                             "symbol": SYMBOL,
                             "notional_quote_units": amount,
                             "max_slippage_bps": MAX_SLIPPAGE_BPS,
-                            "client_id": "sleeve-buy",
+                            "client_id": self._cid("sleevebuy"),
                         }
                     ]
             elif rsi > 52.0 or behind:
@@ -202,7 +210,7 @@ class Bot:
                         "symbol": SYMBOL,
                         "qty": self.sleeve_qty,
                         "max_slippage_bps": MAX_SLIPPAGE_BPS,
-                        "client_id": "sleeve-sell",
+                        "client_id": self._cid("sleevesell"),
                     }
                 ]
         return []
